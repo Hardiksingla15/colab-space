@@ -1,51 +1,92 @@
 const express = require("express");
 const Document = require("../models/Document");
 const authenticateToken = require("../middleware/auth");
+const { isObjectId } = require("../utils/objectId");
 
 const router = express.Router();
 
-// GET: Fetch all documents belonging to logged-in user
-router.get("/", authenticateToken, async(req, res) => {
+const MAX_WHITEBOARD_LENGTH = 7_000_000;
+const MAX_DOCUMENT_LENGTH = 1_500_000;
+
+function invalidId(res) {
+    return res.status(400).json({ message: "Invalid document ID" });
+}
+
+function isPngDataUrl(value) {
+    return value === "" || value.startsWith("data:image/png;base64,");
+}
+
+router.get("/", authenticateToken, async (req, res) => {
     try {
         const documents = await Document.find({
             owner: req.user.id,
-        }).sort({ updatedAt: -1 });
+        })
+            .select("-collaborationState -content")
+            .sort({ updatedAt: -1 });
 
         res.json(documents);
     } catch (error) {
+        console.error("Fetch documents error:", error.message);
         res.status(500).json({ message: "Failed to fetch documents" });
     }
 });
 
-// POST: Create a new document
-router.post("/", authenticateToken, async(req, res) => {
+router.post("/", authenticateToken, async (req, res) => {
     try {
         const { title, type, content } = req.body;
 
-        if (!title || !["Document", "Whiteboard"].includes(type)) {
-            return res.status(400).json({ message: "Invalid title or type" });
+        if (typeof title !== "string" || !title.trim() || title.trim().length > 150) {
+            return res.status(400).json({ message: "Invalid title" });
+        }
+
+        if (!["Document", "Whiteboard"].includes(type)) {
+            return res.status(400).json({ message: "Invalid document type" });
+        }
+
+        if (content !== undefined && typeof content !== "string") {
+            return res.status(400).json({ message: "Invalid content" });
+        }
+
+        const storedContent = content || "";
+
+        if (type === "Whiteboard" && !isPngDataUrl(storedContent)) {
+            return res.status(400).json({
+                message: "Whiteboard content must be a PNG image",
+            });
+        }
+
+        const maxLength = type === "Whiteboard"
+            ? MAX_WHITEBOARD_LENGTH
+            : MAX_DOCUMENT_LENGTH;
+
+        if (storedContent.length > maxLength) {
+            return res.status(413).json({ message: "Content is too large" });
         }
 
         const document = await Document.create({
             title: title.trim(),
             type,
-            content: content || "",
+            content: storedContent,
             owner: req.user.id,
         });
 
         res.status(201).json(document);
     } catch (error) {
+        console.error("Create document error:", error.message);
         res.status(500).json({ message: "Failed to create document" });
     }
 });
 
-// GET: Fetch one document belonging to logged-in user
-router.get("/:id", authenticateToken, async(req, res) => {
+router.get("/:id", authenticateToken, async (req, res) => {
     try {
+        if (!isObjectId(req.params.id)) {
+            return invalidId(res);
+        }
+
         const document = await Document.findOne({
             _id: req.params.id,
             owner: req.user.id,
-        });
+        }).select("-collaborationState");
 
         if (!document) {
             return res.status(404).json({ message: "Document not found" });
@@ -53,14 +94,26 @@ router.get("/:id", authenticateToken, async(req, res) => {
 
         res.json(document);
     } catch (error) {
+        console.error("Fetch document error:", error.message);
         res.status(400).json({ message: "Invalid document ID" });
     }
 });
 
-// PUT: Update document title or content
-router.put("/:id", authenticateToken, async(req, res) => {
+router.put("/:id", authenticateToken, async (req, res) => {
     try {
+        if (!isObjectId(req.params.id)) {
+            return invalidId(res);
+        }
+
         const { title, content } = req.body;
+        const existing = await Document.findOne({
+            _id: req.params.id,
+            owner: req.user.id,
+        });
+
+        if (!existing) {
+            return res.status(404).json({ message: "Document not found" });
+        }
 
         const updates = {};
 
@@ -68,18 +121,52 @@ router.put("/:id", authenticateToken, async(req, res) => {
             if (!title.trim() || title.trim().length > 150) {
                 return res.status(400).json({ message: "Invalid title" });
             }
+
             updates.title = title.trim();
         }
 
         if (typeof content === "string") {
-            updates.content = content;
+            const collaborativeDocument = existing.type === "Document"
+                && Boolean(existing.collaborationState);
+
+            if (collaborativeDocument) {
+                if (typeof title !== "string") {
+                    return res.status(409).json({
+                        message: "Document content is managed by realtime sync",
+                    });
+                }
+            } else {
+                const maxLength = existing.type === "Whiteboard"
+                    ? MAX_WHITEBOARD_LENGTH
+                    : MAX_DOCUMENT_LENGTH;
+
+                if (content.length > maxLength) {
+                    return res.status(413).json({ message: "Content is too large" });
+                }
+
+                if (existing.type === "Whiteboard" && !isPngDataUrl(content)) {
+                    return res.status(400).json({
+                        message: "Whiteboard content must be a PNG image",
+                    });
+                }
+
+                updates.content = content;
+            }
         }
 
         if (Object.keys(updates).length === 0) {
             return res.status(400).json({ message: "No valid updates provided" });
         }
 
-        const document = await Document.findOneAndUpdate({ _id: req.params.id, owner: req.user.id }, { $set: updates }, { new: true, runValidators: true });
+        const document = await Document.findOneAndUpdate({
+            _id: existing._id,
+            owner: req.user.id,
+        }, {
+            $set: updates,
+        }, {
+            new: true,
+            runValidators: true,
+        }).select("-collaborationState");
 
         if (!document) {
             return res.status(404).json({ message: "Document not found" });
@@ -87,13 +174,17 @@ router.put("/:id", authenticateToken, async(req, res) => {
 
         res.json(document);
     } catch (error) {
+        console.error("Update document error:", error.message);
         res.status(400).json({ message: "Failed to update document" });
     }
 });
 
-// DELETE: Delete document belonging to logged-in user
-router.delete("/:id", authenticateToken, async(req, res) => {
+router.delete("/:id", authenticateToken, async (req, res) => {
     try {
+        if (!isObjectId(req.params.id)) {
+            return invalidId(res);
+        }
+
         const document = await Document.findOneAndDelete({
             _id: req.params.id,
             owner: req.user.id,
@@ -105,6 +196,7 @@ router.delete("/:id", authenticateToken, async(req, res) => {
 
         res.json({ message: "Document deleted successfully" });
     } catch (error) {
+        console.error("Delete document error:", error.message);
         res.status(400).json({ message: "Invalid document ID" });
     }
 });

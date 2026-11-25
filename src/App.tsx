@@ -399,6 +399,7 @@ function App() {
         key={selectedDocument.id}
         documentId={selectedDocument.id}
         initialTitle={selectedDocument.title}
+        collaboratorName={currentUser.name}
         onBack={() => setSelectedDocument(null)}
         onTitleChange={(title) =>
           updateDocumentTitle(selectedDocument.id, title)

@@ -27,6 +27,7 @@ import {
 type DocumentEditorProps = {
   documentId: string | number;
   initialTitle: string;
+  collaboratorName: string;
   onBack: () => void;
   onTitleChange: (title: string) => void;
 };
@@ -39,6 +40,7 @@ type CollaborationSession = {
 export default function DocumentEditor({
   documentId,
   initialTitle,
+  collaboratorName,
   onBack,
   onTitleChange,
 }: DocumentEditorProps) {
@@ -50,8 +52,10 @@ export default function DocumentEditor({
     useState<CollaborationSession | null>(null);
 
   const documentLoadedRef = useRef(false);
+  const collabActiveRef = useRef(false);
   const editorRef = useRef<any>(null);
   const providerRef = useRef<HocuspocusProvider | null>(null);
+  const ydocRef = useRef<Y.Doc | null>(null);
 
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -67,7 +71,7 @@ export default function DocumentEditor({
             CollaborationCaret.configure({
               provider: collaborationSession.provider,
               user: {
-                name: title || "Collaborator",
+                name: collaboratorName || "Collaborator",
                 color: "#6558df",
               },
             }),
@@ -84,7 +88,8 @@ export default function DocumentEditor({
       },
 
       onUpdate: ({ editor }) => {
-        if (!documentLoadedRef.current) return;
+        // Collaborative documents are stored by the realtime server.
+        if (!documentLoadedRef.current || collabActiveRef.current) return;
 
         setSaved("Unsaved changes");
 
@@ -104,7 +109,7 @@ export default function DocumentEditor({
         }, 1000);
       },
     },
-    [collaborationSession]
+    [collaborationSession, collaboratorName]
   );
 
   editorRef.current = editor;
@@ -115,6 +120,7 @@ export default function DocumentEditor({
 
     async function loadDocument() {
       documentLoadedRef.current = false;
+      collabActiveRef.current = false;
       setDocumentLoaded(false);
       setLoadError("");
       setSaved("Loading document...");
@@ -150,6 +156,7 @@ export default function DocumentEditor({
         if (!token) throw new Error("Authentication token not found");
 
         const ydoc = new Y.Doc();
+        ydocRef.current = ydoc;
 
         const provider = new HocuspocusProvider({
           url: import.meta.env.VITE_COLLAB_URL || "ws://localhost:1234",
@@ -159,6 +166,16 @@ export default function DocumentEditor({
         });
 
         providerRef.current = provider;
+        let didSync = false;
+
+        provider.on("synced", () => {
+          if (cancelled || didSync) return;
+          didSync = true;
+          collabActiveRef.current = true;
+          setCollaborationSession({ document: ydoc, provider });
+          documentLoadedRef.current = true;
+          setDocumentLoaded(true);
+        });
 
         provider.on("status", ({ status }: { status: string }) => {
           if (!cancelled) {
@@ -166,9 +183,6 @@ export default function DocumentEditor({
           }
         });
 
-        setCollaborationSession({ document: ydoc, provider });
-        documentLoadedRef.current = true;
-        setDocumentLoaded(true);
       } catch (error) {
         if (cancelled) return;
 
@@ -185,17 +199,14 @@ export default function DocumentEditor({
     return () => {
       cancelled = true;
       documentLoadedRef.current = false;
+      collabActiveRef.current = false;
 
       if (contentTimer.current) clearTimeout(contentTimer.current);
       if (titleTimer.current) clearTimeout(titleTimer.current);
-    };
-  }, [documentId]);
-
-  // Clean up collaboration session when leaving this document.
-  useEffect(() => {
-    return () => {
       providerRef.current?.destroy();
       providerRef.current = null;
+      ydocRef.current?.destroy();
+      ydocRef.current = null;
     };
   }, [documentId]);
 
@@ -203,7 +214,7 @@ export default function DocumentEditor({
     setTitle(value);
     onTitleChange(value);
 
-   if (!documentLoadedRef.current || collaborationSession) return;
+    if (!documentLoadedRef.current) return;
 
     if (titleTimer.current) clearTimeout(titleTimer.current);
 
@@ -281,9 +292,9 @@ export default function DocumentEditor({
           </div>
         ) : (
           <>
-            <div className="editor-toolbar">
-              {editor && (
-                <>
+            {documentLoaded && editor && (
+              <>
+                <div className="editor-toolbar">
                   {toolbarButton(
                     "Bold",
                     editor.isActive("bold"),
@@ -329,11 +340,10 @@ export default function DocumentEditor({
                     () => editor.chain().focus().toggleOrderedList().run(),
                     <ListOrdered size={18} />
                   )}
-                </>
-              )}
-            </div>
-
-            <EditorContent editor={editor} />
+                </div>
+                <EditorContent editor={editor} />
+              </>
+            )}
           </>
         )}
       </section>

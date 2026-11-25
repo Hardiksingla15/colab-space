@@ -7,7 +7,7 @@ type AuthProps = {
   onLogin: (token: string, user: { name: string; email: string }) => void;
 };
 
-const API_URL = "http://localhost:5000/api/auth";
+const API_URL = `${import.meta.env.VITE_API_URL || "http://localhost:5000"}/api/auth`;
 export default function Auth({ onLogin }: AuthProps) {
   const [isSignup, setIsSignup] = useState(false);
   const [name, setName] = useState("");

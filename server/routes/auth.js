@@ -2,7 +2,10 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const jwt = require("jsonwebtoken");
+const authenticateToken = require("../middleware/auth");
 const router = express.Router();
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Test authentication route
 router.get("/status", (req, res) => {
@@ -22,17 +25,34 @@ router.post("/signup", async(req, res) => {
             });
         }
 
-        const normalizedEmail = email.trim().toLowerCase();
-
-        if (name.trim().length < 2) {
+        if (
+            typeof name !== "string" ||
+            typeof email !== "string" ||
+            typeof password !== "string"
+        ) {
             return res.status(400).json({
-                message: "Name must be at least 2 characters",
+                message: "Name, email, and password are required",
             });
         }
 
-        if (password.length < 8) {
+        const normalizedEmail = email.trim().toLowerCase();
+        const normalizedName = name.trim();
+
+        if (normalizedName.length < 2 || normalizedName.length > 60) {
             return res.status(400).json({
-                message: "Password must be at least 8 characters",
+                message: "Name must be between 2 and 60 characters",
+            });
+        }
+
+        if (!EMAIL_PATTERN.test(normalizedEmail) || normalizedEmail.length > 254) {
+            return res.status(400).json({
+                message: "Enter a valid email address",
+            });
+        }
+
+        if (password.length < 8 || password.length > 128) {
+            return res.status(400).json({
+                message: "Password must be between 8 and 128 characters",
             });
         }
 
@@ -49,7 +69,7 @@ router.post("/signup", async(req, res) => {
         const hashedPassword = await bcrypt.hash(password, 12);
 
         const user = await User.create({
-            name: name.trim(),
+            name: normalizedName,
             email: normalizedEmail,
             password: hashedPassword,
         });
@@ -93,6 +113,14 @@ router.post("/login", async(req, res) => {
             });
         }
 
+        const normalizedEmail = email.trim().toLowerCase();
+
+        if (!EMAIL_PATTERN.test(normalizedEmail)) {
+            return res.status(400).json({
+                message: "Enter a valid email address",
+            });
+        }
+
         if (!process.env.JWT_SECRET) {
             console.error("JWT_SECRET is missing from server/.env");
             return res.status(500).json({
@@ -101,7 +129,7 @@ router.post("/login", async(req, res) => {
         }
 
         const user = await User.findOne({
-            email: email.trim().toLowerCase(),
+            email: normalizedEmail,
         }).select("+password");
 
         if (!user || !(await bcrypt.compare(password, user.password))) {
@@ -132,5 +160,12 @@ router.post("/login", async(req, res) => {
     }
 });
 
+
+router.get("/me", authenticateToken, (req, res) => {
+    res.json({
+        message: "Authentication verified",
+        user: req.user,
+    });
+});
 
 module.exports = router;
