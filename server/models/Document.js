@@ -30,6 +30,13 @@ const documentSchema = new mongoose.Schema({
         required: true,
         index: true,
     },
+
+    // Users the owner has shared this document with (by email).
+    collaborators: [{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        index: true,
+    }],
 }, { timestamps: true });
 
 module.exports = mongoose.model("Document", documentSchema);

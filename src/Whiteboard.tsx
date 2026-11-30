@@ -35,7 +35,7 @@ export default function Whiteboard({
 
   const [title, setTitle] = useState(initialTitle);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
-  const [color, setColor] = useState("#6558df");
+  const [color, setColor] = useState("#1f2937");
   const [loading, setLoading] = useState(true);
   const [saveStatus, setSaveStatus] = useState("Loading whiteboard...");
   const [loadError, setLoadError] = useState("");
@@ -278,7 +278,7 @@ export default function Whiteboard({
   return (
     <main className="whiteboard-page">
       <header className="whiteboard-header">
-        <button onClick={onBack} className="whiteboard-back">
+        <button type="button" onClick={onBack} className="button button-ghost">
           <ArrowLeft size={17} />
           Back
         </button>
@@ -292,8 +292,6 @@ export default function Whiteboard({
             placeholder="Untitled Whiteboard"
             disabled={loading}
           />
-
-          <p>Personal workspace</p>
         </div>
 
         <span className="whiteboard-save-status">
@@ -345,12 +343,12 @@ export default function Whiteboard({
 
         {loading && (
           <div className="whiteboard-loading">
-            Loading your whiteboard from the cloud...
+            Loading whiteboard…
           </div>
         )}
 
         {loadError && (
-          <div className="notice" role="alert">
+          <div className="notice notice-error" role="alert">
             {loadError}
           </div>
         )}

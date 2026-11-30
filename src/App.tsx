@@ -1,27 +1,19 @@
-
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import Auth from "./auth";
 import Whiteboard from "./Whiteboard";
 import {
-  Activity,
-  Bell,
-  ChevronDown,
-  Clock3,
   FileText,
-  FolderOpen,
-  LayoutDashboard,
+  LayoutGrid,
+  Loader2,
   LogOut,
-  Plus,
-  Search,
-  Settings,
-  Share2,
-  Users,
-  WandSparkles,
-  PencilRuler,
   MoreHorizontal,
   Pencil,
+  PencilRuler,
+  Plus,
+  Search,
   Trash2,
+  Users,
   Check,
   X,
 } from "lucide-react";
@@ -42,15 +34,20 @@ type DocumentItem = {
   id: string;
   title: string;
   type: "Document" | "Whiteboard";
-  updated: string;
-  color: string;
-  members: string[];
+  updatedAt: string;
+  isOwner: boolean;
+  ownerName: string;
 };
 
 type User = {
+  id?: string;
   name: string;
   email: string;
 };
+
+type Notice = { text: string; tone: "success" | "error" | "info" };
+
+type NavKey = "All" | "Documents" | "Whiteboards" | "Shared";
 
 const TOKEN_KEY = "collabspace-token";
 
@@ -59,21 +56,44 @@ const API_BASE_URL = (
   import.meta.env.VITE_API_URL || "http://localhost:5000"
 ).replace(/\/$/, "");
 
+const NAV_ITEMS: { key: NavKey; label: string; icon: typeof FileText }[] = [
+  { key: "All", label: "All files", icon: LayoutGrid },
+  { key: "Documents", label: "Documents", icon: FileText },
+  { key: "Whiteboards", label: "Whiteboards", icon: PencilRuler },
+  { key: "Shared", label: "Shared with me", icon: Users },
+];
+
 // Convert MongoDB document data into the format used by the dashboard.
 function mapCloudDocument(
   document: CloudDocument,
-  userInitial: string
+  currentUserId?: string
 ): DocumentItem {
   return {
     id: document._id,
     title: document.title,
     type: document.type,
-    updated: document.updatedAt
-      ? `Updated ${new Date(document.updatedAt).toLocaleString()}`
-      : "Recently updated",
-    color: document.type === "Document" ? "blue" : "orange",
-    members: [userInitial],
+    updatedAt: document.updatedAt,
+    // Prefer the server's flag; fall back to comparing ids.
+    isOwner:
+      typeof document.isOwner === "boolean"
+        ? document.isOwner
+        : !currentUserId || String(document.owner) === currentUserId,
+    ownerName: document.ownerName || "",
   };
+}
+
+function formatUpdated(value: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+
+  return date.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 // ── App ──────────────────────────────────────────────────────────────────────
@@ -93,11 +113,16 @@ function App() {
 
   // ── Dashboard state ───────────────────────────────────────────────────────
 
-  const [activeNav, setActiveNav] = useState("Overview");
+  const [activeNav, setActiveNav] = useState<NavKey>("All");
   const [search, setSearch] = useState("");
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+
+  const [creatingType, setCreatingType] = useState<
+    "Document" | "Whiteboard" | null
+  >(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const [editingDocumentId, setEditingDocumentId] = useState<string | null>(
     null
@@ -107,6 +132,9 @@ function App() {
 
   const [selectedDocument, setSelectedDocument] =
     useState<DocumentItem | null>(null);
+
+  const showNotice = (text: string, tone: Notice["tone"] = "info") =>
+    setNotice({ text, tone });
 
   // ── Session verification ──────────────────────────────────────────────────
 
@@ -185,19 +213,18 @@ function App() {
 
         if (cancelled) return;
 
-        const initial = currentUser.name.charAt(0).toUpperCase();
-
         setDocuments(
           cloudDocuments.map((document) =>
-            mapCloudDocument(document, initial)
+            mapCloudDocument(document, currentUser.id)
           )
         );
       } catch (error) {
         if (cancelled) return;
 
         console.error("Failed to load documents:", error);
-        setMessage(
-          "Could not load your documents from the server. Please refresh and try again."
+        showNotice(
+          "Could not load your documents from the server. Please refresh and try again.",
+          "error"
         );
       } finally {
         if (!cancelled) {
@@ -213,15 +240,34 @@ function App() {
     };
   }, [token, currentUser]);
 
+  // ── Close the row menu on outside click / Escape ──────────────────────────
+
+  useEffect(() => {
+    if (!openMenuId) return;
+
+    const close = () => setOpenMenuId(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+
+    document.addEventListener("click", close);
+    document.addEventListener("keydown", onKey);
+
+    return () => {
+      document.removeEventListener("click", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [openMenuId]);
+
   // ── Authentication callbacks ──────────────────────────────────────────────
 
   function handleLogin(newToken: string, user: User) {
     sessionStorage.setItem(TOKEN_KEY, newToken);
 
     setToken(newToken);
-    setCurrentUser(user);
+    setCurrentUser({ ...user, id: user.id ? String(user.id) : undefined });
     setBackendError("");
-    setMessage("");
+    setNotice(null);
   }
 
   function handleLogout() {
@@ -232,26 +278,19 @@ function App() {
     setDocuments([]);
     setSelectedDocument(null);
     setBackendError("");
-    setMessage("");
+    setNotice(null);
     setSearch("");
-    setActiveNav("Overview");
+    setActiveNav("All");
   }
 
-  // ── User information ──────────────────────────────────────────────────────
-
-  const userInitial = currentUser
-    ? currentUser.name.charAt(0).toUpperCase()
-    : "";
-
   // ── Update document title in dashboard state ──────────────────────────────
-  // DocumentEditor handles its own cloud save.
-  // This function only updates the visible dashboard title.
+  // DocumentEditor / Whiteboard handle their own cloud save.
 
   function updateDocumentTitle(id: string, title: string) {
     setDocuments((current) =>
       current.map((doc) =>
         doc.id === id
-          ? { ...doc, title, updated: "Edited just now" }
+          ? { ...doc, title, updatedAt: new Date().toISOString() }
           : doc
       )
     );
@@ -264,25 +303,31 @@ function App() {
   // ── Create document in MongoDB ─────────────────────────────────────────────
 
   async function createDocument(type: "Document" | "Whiteboard") {
+    if (creatingType) return;
+
     const title =
       type === "Document" ? "Untitled document" : "Untitled whiteboard";
 
     try {
-      setMessage("");
+      setCreatingType(type);
+      setNotice(null);
 
       const createdDocument = await createCloudDocument(title, type, "");
-
-      const newDocument = mapCloudDocument(createdDocument, userInitial);
+      const newDocument = mapCloudDocument(createdDocument, currentUser?.id);
 
       setDocuments((current) => [newDocument, ...current]);
-
-      setActiveNav(type === "Document" ? "Documents" : "Whiteboards");
       setSearch("");
 
-      setMessage(`${type} created and saved to the cloud.`);
+      // Open the new item straight away.
+      setSelectedDocument(newDocument);
     } catch (error) {
       console.error("Document creation failed:", error);
-      setMessage(`Could not create the ${type.toLowerCase()}. Please try again.`);
+      showNotice(
+        `Could not create the ${type.toLowerCase()}. Please try again.`,
+        "error"
+      );
+    } finally {
+      setCreatingType(null);
     }
   }
 
@@ -293,36 +338,52 @@ function App() {
     setEditTitle(doc.title);
   };
 
+  const cancelRename = () => {
+    setEditingDocumentId(null);
+    setEditTitle("");
+  };
+
   async function saveRename(doc: DocumentItem) {
+    if (busyId) return;
+
     const title = editTitle.trim();
 
     if (!title) {
-      setMessage("Document title cannot be empty.");
+      showNotice("Title cannot be empty.", "error");
+      return;
+    }
+
+    if (title === doc.title) {
+      cancelRename();
       return;
     }
 
     try {
+      setBusyId(doc.id);
       await updateCloudDocument(doc.id, { title });
 
       updateDocumentTitle(doc.id, title);
-
-      setEditingDocumentId(null);
-      setEditTitle("");
-      setMessage("Document renamed successfully.");
+      cancelRename();
+      showNotice("Renamed.", "success");
     } catch (error) {
       console.error("Document rename failed:", error);
-      setMessage("Could not rename the document. Please try again.");
+      showNotice("Could not rename. Please try again.", "error");
+    } finally {
+      setBusyId(null);
     }
   }
 
   // ── Delete document from MongoDB ──────────────────────────────────────────
 
   async function deleteDocument(doc: DocumentItem) {
+    if (busyId) return;
+
     const confirmed = window.confirm(`Delete "${doc.title}"?`);
 
     if (!confirmed) return;
 
     try {
+      setBusyId(doc.id);
       await deleteCloudDocument(doc.id);
 
       setDocuments((current) =>
@@ -333,10 +394,12 @@ function App() {
         setSelectedDocument(null);
       }
 
-      setMessage("Document deleted successfully.");
+      showNotice("Deleted.", "success");
     } catch (error) {
       console.error("Document deletion failed:", error);
-      setMessage("Could not delete the document. Please try again.");
+      showNotice("Could not delete. Please try again.", "error");
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -344,9 +407,8 @@ function App() {
 
   if (!authChecked) {
     return (
-      <div className="auth-loading">
-        <div className="auth-loading-spinner" />
-        <p>Checking your session…</p>
+      <div className="center-screen">
+        <Loader2 size={22} className="spin" />
       </div>
     );
   }
@@ -355,8 +417,8 @@ function App() {
 
   if (backendError && !currentUser) {
     return (
-      <div className="auth-loading">
-        <p className="auth-backend-error">{backendError}</p>
+      <div className="center-screen">
+        <p className="center-error">{backendError}</p>
 
         <button
           className="button button-primary"
@@ -400,6 +462,7 @@ function App() {
         documentId={selectedDocument.id}
         initialTitle={selectedDocument.title}
         collaboratorName={currentUser.name}
+        isOwner={selectedDocument.isOwner}
         onBack={() => setSelectedDocument(null)}
         onTitleChange={(title) =>
           updateDocumentTitle(selectedDocument.id, title)
@@ -410,480 +473,300 @@ function App() {
 
   // ── Filter documents ──────────────────────────────────────────────────────
 
+  const query = search.trim().toLowerCase();
+
   const filteredDocuments = documents.filter((doc) => {
-    const matchesSearch = doc.title
-      .toLowerCase()
-      .includes(search.toLowerCase());
+    const matchesSearch = doc.title.toLowerCase().includes(query);
 
     const matchesNav =
-      activeNav === "Overview" ||
-      activeNav === "Recent" ||
+      activeNav === "All" ||
       (activeNav === "Documents" && doc.type === "Document") ||
-      (activeNav === "Whiteboards" && doc.type === "Whiteboard");
+      (activeNav === "Whiteboards" && doc.type === "Whiteboard") ||
+      (activeNav === "Shared" && !doc.isOwner);
 
     return matchesSearch && matchesNav;
   });
 
-  const navItems = [
-    { label: "Overview", icon: LayoutDashboard },
-    { label: "Recent", icon: Clock3 },
-    { label: "Documents", icon: FileText },
-    { label: "Whiteboards", icon: PencilRuler },
-    { label: "Shared with me", icon: Users },
-  ];
+  const countFor = (key: NavKey) =>
+    documents.filter(
+      (doc) =>
+        key === "All" ||
+        (key === "Documents" && doc.type === "Document") ||
+        (key === "Whiteboards" && doc.type === "Whiteboard") ||
+        (key === "Shared" && !doc.isOwner)
+    ).length;
+
+  const activeLabel =
+    NAV_ITEMS.find((item) => item.key === activeNav)?.label ?? "All files";
 
   // ── Dashboard UI ──────────────────────────────────────────────────────────
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a
-          className="brand"
-          href="#"
-          onClick={(event) => {
-            event.preventDefault();
-            setActiveNav("Overview");
-            setSearch("");
-            setMessage("");
-          }}
-        >
-          <span className="brand-mark">
-            <Share2 size={21} />
-          </span>
+        <div className="brand">CollabSpace</div>
 
-          <span>
-            Collab<span className="brand-accent">Space</span>
-          </span>
-        </a>
-
-        <button
-          className="workspace-switcher"
-          onClick={() =>
-            setMessage("Workspace switching will be added in a later phase.")
-          }
-        >
-          <span className="workspace-avatar">C</span>
-
-          <span className="workspace-copy">
-            <strong>My Workspace</strong>
-            <small>Personal workspace</small>
-          </span>
-
-          <ChevronDown size={16} />
-        </button>
-
-        <p className="sidebar-label">WORKSPACE</p>
-
-        <nav className="navigation">
-          {navItems.map(({ label, icon: Icon }) => (
+        <nav className="navigation" aria-label="Sections">
+          {NAV_ITEMS.map(({ key, label, icon: Icon }) => (
             <button
-              key={label}
-              className={`nav-item ${activeNav === label ? "active" : ""}`}
+              key={key}
+              type="button"
+              className={`nav-item ${activeNav === key ? "active" : ""}`}
+              aria-current={activeNav === key ? "page" : undefined}
               onClick={() => {
-                if (label === "Shared with me") {
-                  setMessage("Shared workspaces will be connected later.");
-                  return;
-                }
-
-                setActiveNav(label);
-                setSearch("");
-                setMessage("");
+                setActiveNav(key);
+                setNotice(null);
               }}
             >
-              <Icon size={18} />
+              <Icon size={16} />
               <span>{label}</span>
+              <span className="nav-count">{countFor(key)}</span>
             </button>
           ))}
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="upgrade-card">
-            <span className="upgrade-icon">
-              <WandSparkles size={18} />
-            </span>
-
-            <strong>Made for teamwork</strong>
-            <p>Your documents and ideas, together in one place.</p>
-          </div>
-
-          <button
-            className="nav-item"
-            onClick={() => setMessage("Settings will be implemented later.")}
-          >
-            <Settings size={18} />
-            <span>Settings</span>
-          </button>
-
-          <button
-            className="nav-item"
-            onClick={handleLogout}
-            aria-label="Log out"
-          >
-            <LogOut size={18} />
-            <span>Log out</span>
-          </button>
-
-          <div className="profile-row">
-            <div className="profile-avatar">{userInitial}</div>
+          <div className="profile">
+            <div className="avatar" aria-hidden="true">
+              {currentUser.name.charAt(0).toUpperCase()}
+            </div>
 
             <div className="profile-copy">
               <strong>{currentUser.name}</strong>
               <small>{currentUser.email}</small>
             </div>
-
-            <MoreHorizontal size={19} />
           </div>
+
+          <button type="button" className="nav-item" onClick={handleLogout}>
+            <LogOut size={16} />
+            <span>Log out</span>
+          </button>
         </div>
       </aside>
 
       <main className="main-area">
-        <header className="topbar">
-          <div className="breadcrumb">
-            Workspace <span>/</span> <strong>{activeNav}</strong>
-          </div>
+        <header className="page-header">
+          <h1>{activeLabel}</h1>
 
-          <div className="topbar-actions">
+          <div className="page-actions">
             <label className="search-box">
-              <Search size={17} />
-
+              <Search size={15} />
               <input
                 type="search"
-                placeholder="Search documents..."
+                placeholder="Search"
+                aria-label="Search by title"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
-
-              <kbd>/</kbd>
             </label>
 
             <button
-              className="icon-button"
-              aria-label="Notifications"
-              onClick={() =>
-                setMessage(
-                  "You're all caught up. Notifications will be added later."
-                )
-              }
+              type="button"
+              className="button button-secondary"
+              onClick={() => createDocument("Whiteboard")}
+              disabled={creatingType !== null}
             >
-              <Bell size={19} />
-              <span className="notification-dot" />
+              {creatingType === "Whiteboard" ? (
+                <Loader2 size={15} className="spin" />
+              ) : (
+                <PencilRuler size={15} />
+              )}
+              New whiteboard
             </button>
 
-            <div className="topbar-avatar" title={currentUser.name}>
-              {userInitial}
-            </div>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => createDocument("Document")}
+              disabled={creatingType !== null}
+            >
+              {creatingType === "Document" ? (
+                <Loader2 size={15} className="spin" />
+              ) : (
+                <Plus size={15} />
+              )}
+              New document
+            </button>
           </div>
         </header>
 
-        <div className="page-content">
-          <section className="welcome-row">
-            <div>
-              <p className="eyebrow">YOUR CREATIVE WORKSPACE</p>
+        {notice && (
+          <div className={`notice notice-${notice.tone}`} role="status">
+            <span>{notice.text}</span>
 
-              <h1>
-                Good to have you here, {currentUser.name} <span>✦</span>
-              </h1>
+            <button
+              type="button"
+              aria-label="Dismiss message"
+              onClick={() => setNotice(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
-              <p className="welcome-description">
-                Bring your documents, ideas and team collaboration together.
+        <section className="file-list" aria-label={activeLabel}>
+          {documentsLoading ? (
+            <div className="empty-state">
+              <Loader2 size={20} className="spin" />
+              <p>Loading…</p>
+            </div>
+          ) : filteredDocuments.length === 0 ? (
+            <div className="empty-state">
+              <p>
+                {query
+                  ? "No files match your search."
+                  : activeNav === "Shared"
+                    ? "Nothing has been shared with you yet."
+                    : "No files yet."}
               </p>
             </div>
-
-            <div className="create-actions">
-              <button
-                className="button button-secondary"
-                onClick={() => createDocument("Whiteboard")}
-              >
-                <PencilRuler size={17} /> New whiteboard
-              </button>
-
-              <button
-                className="button button-primary"
-                onClick={() => createDocument("Document")}
-              >
-                <Plus size={18} /> Create document
-              </button>
-            </div>
-          </section>
-
-          {message && (
-            <div className="notice" role="status">
-              <span>{message}</span>
-
-              <button
-                aria-label="Dismiss message"
-                onClick={() => setMessage("")}
-              >
-                ×
-              </button>
-            </div>
-          )}
-
-          <section className="summary-grid">
-            <article className="summary-card">
-              <div className="summary-icon purple-icon">
-                <FileText size={20} />
+          ) : (
+            <>
+              <div className="file-row file-row-head" aria-hidden="true">
+                <span>Name</span>
+                <span>Access</span>
+                <span>Last updated</span>
+                <span />
               </div>
 
-              <span>Total documents</span>
+              {filteredDocuments.map((doc) => (
+                <div className="file-row" key={doc.id}>
+                  <div className="file-name">
+                    <span className={`file-icon file-icon-${doc.type}`}>
+                      {doc.type === "Document" ? (
+                        <FileText size={16} />
+                      ) : (
+                        <PencilRuler size={16} />
+                      )}
+                    </span>
 
-              <strong>
-                {documents.filter((doc) => doc.type === "Document").length}
-              </strong>
-
-              <small>Your document collection</small>
-            </article>
-
-            <article className="summary-card">
-              <div className="summary-icon orange-icon">
-                <PencilRuler size={20} />
-              </div>
-
-              <span>Whiteboards</span>
-
-              <strong>
-                {documents.filter((doc) => doc.type === "Whiteboard").length}
-              </strong>
-
-              <small>Your visual workspaces</small>
-            </article>
-
-            <article className="summary-card">
-              <div className="summary-icon green-icon">
-                <Activity size={20} />
-              </div>
-
-              <span>Collaboration</span>
-              <strong>Coming soon</strong>
-              <small>Real-time sync is a later phase</small>
-            </article>
-          </section>
-
-          <section className="documents-section">
-            <div className="section-heading">
-              <div>
-                <h2>
-                  {activeNav === "Overview" || activeNav === "Recent"
-                    ? "Your workspace"
-                    : activeNav}
-                </h2>
-
-                <p>Pick up where you left off.</p>
-              </div>
-
-              <button
-                className="text-button"
-                onClick={() => {
-                  setActiveNav("Overview");
-                  setSearch("");
-                  setMessage("");
-                }}
-              >
-                View all <span>→</span>
-              </button>
-            </div>
-
-            <div className="document-grid">
-              {documentsLoading ? (
-                <div className="empty-state">
-                  <div className="auth-loading-spinner" />
-                  <h3>Loading your documents...</h3>
-                  <p>Fetching your workspace from the cloud.</p>
-                </div>
-              ) : (
-                <>
-                  {filteredDocuments.map((doc) => (
-                    <article className="document-card" key={doc.id}>
-                      <button
-                        className={`document-preview preview-${doc.color}`}
-                        onClick={() => setSelectedDocument(doc)}
-                        aria-label={`Open ${doc.title}`}
-                      >
-                        <div className="preview-top">
-                          <span className="preview-file">
-                            {doc.type === "Document" ? (
-                              <FileText size={18} />
-                            ) : (
-                              <PencilRuler size={18} />
-                            )}
-                          </span>
-
-                          <button
-                            className="more-button"
-                            onClick={(event) => {
-                              event.stopPropagation();
-
-                              setOpenMenuId(
-                                openMenuId === doc.id ? null : doc.id
-                              );
-                            }}
-                            aria-label="Document options"
-                          >
-                            <MoreHorizontal size={19} />
-                          </button>
-                        </div>
-
-                        {openMenuId === doc.id && (
-                          <div
-                            className="document-menu"
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            <button
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                setSelectedDocument(doc);
-                              }}
-                            >
-                              <FileText size={15} /> Open
-                            </button>
-
-                            <button
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                startRename(doc);
-                              }}
-                            >
-                              <Pencil size={15} /> Rename
-                            </button>
-
-                            <button
-                              className="delete-menu-item"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                deleteDocument(doc);
-                              }}
-                            >
-                              <Trash2 size={15} /> Delete
-                            </button>
-                          </div>
-                        )}
-
-                        {doc.type === "Document" ? (
-                          <div className="preview-lines">
-                            <i className="line-title" />
-                            <i />
-                            <i />
-                            <i className="line-short" />
-                          </div>
-                        ) : (
-                          <div className="preview-board">
-                            <span />
-                            <span />
-                            <span />
-                          </div>
-                        )}
-                      </button>
-
-                      <div className="document-info">
-                        <div className="document-title-row">
-                          <div>
-                            {editingDocumentId === doc.id ? (
-                              <div>
-                                <input
-                                  value={editTitle}
-                                  onChange={(event) =>
-                                    setEditTitle(event.target.value)
-                                  }
-                                  onKeyDown={(event) => {
-                                    if (event.key === "Enter") {
-                                      saveRename(doc);
-                                    }
-
-                                    if (event.key === "Escape") {
-                                      setEditingDocumentId(null);
-                                      setEditTitle("");
-                                    }
-                                  }}
-                                  autoFocus
-                                  aria-label="Document title"
-                                />
-
-                                <button
-                                  onClick={() => saveRename(doc)}
-                                  title="Save"
-                                >
-                                  <Check size={16} />
-                                </button>
-
-                                <button
-                                  onClick={() => {
-                                    setEditingDocumentId(null);
-                                    setEditTitle("");
-                                  }}
-                                  title="Cancel"
-                                >
-                                  <X size={16} />
-                                </button>
-                              </div>
-                            ) : (
-                              <div>
-                                <h3>{doc.title}</h3>
-                              </div>
-                            )}
-
-                            <p>
-                              {doc.type} · {doc.updated}
-                            </p>
-                          </div>
-
-                          <div
-                            className="member-stack"
-                            aria-label="Workspace owner"
-                          >
-                            {doc.members.map((member, index) => (
-                              <span key={`${doc.id}-${index}`}>{member}</span>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="document-footer">
-                          <span
-                            className={`type-badge ${
-                              doc.type === "Document"
-                                ? "doc-badge"
-                                : "board-badge"
-                            }`}
-                          >
-                            {doc.type === "Document" ? "DOC" : "BOARD"}
-                          </span>
-
-                          <FolderOpen size={16} />
-                        </div>
+                    {editingDocumentId === doc.id ? (
+                      <div className="rename-field">
+                        <input
+                          value={editTitle}
+                          onChange={(event) => setEditTitle(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") saveRename(doc);
+                            if (event.key === "Escape") cancelRename();
+                          }}
+                          maxLength={150}
+                          autoFocus
+                          aria-label="New title"
+                          disabled={busyId === doc.id}
+                        />
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => saveRename(doc)}
+                          aria-label="Save title"
+                          disabled={busyId === doc.id}
+                        >
+                          <Check size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={cancelRename}
+                          aria-label="Cancel rename"
+                          disabled={busyId === doc.id}
+                        >
+                          <X size={15} />
+                        </button>
                       </div>
-                    </article>
-                  ))}
-
-                  {filteredDocuments.length === 0 && (
-                    <div className="empty-state">
-                      <Search size={26} />
-
-                      <h3>No matching items</h3>
-
-                      <p>
-                        Try another search or create a new document.
-                      </p>
-
+                    ) : (
                       <button
-                        className="button button-primary"
-                        onClick={() => createDocument("Document")}
+                        type="button"
+                        className="file-open"
+                        onClick={() => setSelectedDocument(doc)}
                       >
-                        <Plus size={17} /> Create document
+                        <span className="file-title">{doc.title}</span>
+                        <span className="file-type">
+                          {doc.type === "Document" ? "Document" : "Whiteboard"}
+                          {!doc.isOwner && doc.ownerName
+                            ? ` · Shared by ${doc.ownerName}`
+                            : ""}
+                        </span>
                       </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </section>
+                    )}
+                  </div>
 
-          <footer className="page-footer">
-            <span>CollabSpace · Semester 5 Project</span>
+                  <span className={`badge ${doc.isOwner ? "" : "badge-shared"}`}>
+                    {doc.isOwner ? "Owned" : "Shared"}
+                  </span>
 
-            <span>
-              <span className="status-dot" /> Frontend prototype
-            </span>
-          </footer>
-        </div>
+                  <span className="file-updated">
+                    {formatUpdated(doc.updatedAt)}
+                  </span>
+
+                  <div className="file-actions">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`Options for ${doc.title}`}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenuId === doc.id}
+                      disabled={busyId === doc.id}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setOpenMenuId(openMenuId === doc.id ? null : doc.id);
+                      }}
+                    >
+                      {busyId === doc.id ? (
+                        <Loader2 size={16} className="spin" />
+                      ) : (
+                        <MoreHorizontal size={16} />
+                      )}
+                    </button>
+
+                    {openMenuId === doc.id && (
+                      <div
+                        className="menu"
+                        role="menu"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            setSelectedDocument(doc);
+                          }}
+                        >
+                          <FileText size={14} /> Open
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            startRename(doc);
+                          }}
+                        >
+                          <Pencil size={14} /> Rename
+                        </button>
+
+                        {doc.isOwner && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="menu-danger"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              deleteDocument(doc);
+                            }}
+                          >
+                            <Trash2 size={14} /> Delete
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+        </section>
       </main>
     </div>
   );

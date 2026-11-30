@@ -8,6 +8,7 @@ const { Server } = require("@hocuspocus/server");
 const User = require("./models/User");
 const Document = require("./models/Document");
 const { isObjectId } = require("./utils/objectId");
+const { canAccess } = require("./utils/access");
 const {
     decodeState,
     encodeState,
@@ -64,7 +65,7 @@ async function startCollaborationServer() {
 
                 const document = await Document.findOne({
                     _id: documentName,
-                    owner: user._id,
+                    ...canAccess(user._id),
                     type: "Document",
                 }).select("_id collaborationState");
 

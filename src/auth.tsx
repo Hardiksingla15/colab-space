@@ -1,13 +1,17 @@
-
 import { useState } from "react";
-import { Share2, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
 import "./auth.css";
 
 type AuthProps = {
-  onLogin: (token: string, user: { name: string; email: string }) => void;
+  onLogin: (
+    token: string,
+    user: { id: string; name: string; email: string }
+  ) => void;
 };
 
 const API_URL = `${import.meta.env.VITE_API_URL || "http://localhost:5000"}/api/auth`;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function Auth({ onLogin }: AuthProps) {
   const [isSignup, setIsSignup] = useState(false);
   const [name, setName] = useState("");
@@ -15,11 +19,39 @@ export default function Auth({ onLogin }: AuthProps) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
+
+  function validate() {
+    if (isSignup && (name.trim().length < 2 || name.trim().length > 60)) {
+      return "Name must be between 2 and 60 characters.";
+    }
+
+    if (!EMAIL_PATTERN.test(email.trim())) {
+      return "Enter a valid email address.";
+    }
+
+    if (password.length < 8) {
+      return "Password must be at least 8 characters.";
+    }
+
+    return "";
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loading) return;
+
     setError("");
+    setSuccess("");
+
+    const validationError = validate();
+
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -34,7 +66,7 @@ export default function Auth({ onLogin }: AuthProps) {
         }
       );
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(data.message || "Authentication failed.");
@@ -43,84 +75,72 @@ export default function Auth({ onLogin }: AuthProps) {
       if (isSignup) {
         setIsSignup(false);
         setPassword("");
-        setError("");
-        alert("Account created successfully. Please log in.");
+        setSuccess("Account created. Please log in.");
         return;
       }
 
       onLogin(data.token, data.user);
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Could not connect to the server. Check that your backend is running."
+        err instanceof TypeError
+          ? "Could not connect to the server. Check that the backend is running."
+          : err instanceof Error
+            ? err.message
+            : "Authentication failed."
       );
     } finally {
       setLoading(false);
     }
   }
 
+  function switchMode() {
+    setIsSignup((current) => !current);
+    setError("");
+    setSuccess("");
+    setPassword("");
+  }
+
   return (
     <main className="auth-page">
       <section className="auth-card">
-        <a className="auth-brand" href="#" onClick={(e) => e.preventDefault()}>
-          <span className="auth-brand-icon">
-            <Share2 size={22} />
-          </span>
-          <span>
-            Collab<span>Space</span>
-          </span>
-        </a>
+        <div className="auth-brand">CollabSpace</div>
 
-        <p className="auth-eyebrow">YOUR CREATIVE WORKSPACE</p>
+        <h1>{isSignup ? "Create account" : "Log in"}</h1>
 
-        <h1>{isSignup ? "Create your account" : "Welcome back"}</h1>
-
-        <p className="auth-subtitle">
-          {isSignup
-            ? "Start bringing your ideas and team together."
-            : "Log in to continue to your workspace."}
-        </p>
-
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           {isSignup && (
-            <label>
-              Full name
+            <label className="auth-field">
+              <span>Name</span>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Enter your name"
-                minLength={2}
-                maxLength={60}
-                required
+                autoComplete="name"
+                disabled={loading}
               />
             </label>
           )}
 
-          <label>
-            Email address
+          <label className="auth-field">
+            <span>Email</span>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
               autoComplete="email"
-              required
+              disabled={loading}
             />
           </label>
 
-          <label>
-            Password
+          <label className="auth-field">
+            <span>Password</span>
             <span className="auth-password">
               <input
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
-                minLength={8}
                 autoComplete={isSignup ? "new-password" : "current-password"}
-                required
+                disabled={loading}
               />
               <button
                 type="button"
@@ -128,32 +148,33 @@ export default function Auth({ onLogin }: AuthProps) {
                 onClick={() => setShowPassword((current) => !current)}
                 aria-label={showPassword ? "Hide password" : "Show password"}
               >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </span>
+            {isSignup && <small>At least 8 characters.</small>}
           </label>
 
-          {error && <p className="auth-error" role="alert">{error}</p>}
+          {error && (
+            <p className="auth-message auth-error" role="alert">
+              {error}
+            </p>
+          )}
+
+          {success && (
+            <p className="auth-message auth-success" role="status">
+              {success}
+            </p>
+          )}
 
           <button className="auth-submit" type="submit" disabled={loading}>
-            {loading
-              ? "Please wait..."
-              : isSignup
-                ? "Create account"
-                : "Log in"}
+            {loading && <Loader2 size={16} className="spin" />}
+            {isSignup ? "Create account" : "Log in"}
           </button>
         </form>
 
         <p className="auth-switch">
-          {isSignup ? "Already have an account?" : "New to CollabSpace?"}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSignup((current) => !current);
-              setError("");
-              setPassword("");
-            }}
-          >
+          {isSignup ? "Already have an account?" : "Don't have an account?"}{" "}
+          <button type="button" onClick={switchMode} disabled={loading}>
             {isSignup ? "Log in" : "Sign up"}
           </button>
         </p>

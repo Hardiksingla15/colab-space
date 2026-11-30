@@ -7,6 +7,8 @@ export interface CloudDocument {
   type: "Document" | "Whiteboard";
   content: string;
   owner: string;
+  ownerName?: string;
+  isOwner?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -75,6 +77,20 @@ export async function initializeCollaboration(
   }
 
   return response.json();
+}
+
+export async function shareDocument(
+  id: string,
+  email: string
+): Promise<{ message: string }> {
+  const response = await fetch(`${API_URL}/${id}/share`, {
+    method: "POST",
+    headers: getHeaders(),
+    body: JSON.stringify({ email }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.message || "Failed to share document");
+  return data;
 }
 
 export async function deleteDocument(id: string): Promise<void> {

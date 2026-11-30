@@ -3,6 +3,7 @@ const express = require("express");
 const authenticateToken = require("../middleware/auth");
 const Document = require("../models/Document");
 const { isObjectId } = require("../utils/objectId");
+const { canAccess } = require("../utils/access");
 const { ydocFromHtml, encodeState } = require("../collaborationState");
 
 const router = express.Router();
@@ -17,7 +18,7 @@ router.post("/:id/initialize", authenticateToken, async (req, res) => {
 
         const document = await Document.findOne({
             _id: req.params.id,
-            owner: req.user.id,
+            ...canAccess(req.user.id),
             type: "Document",
         });
 
@@ -38,7 +39,6 @@ router.post("/:id/initialize", authenticateToken, async (req, res) => {
 
         const result = await Document.updateOne({
             _id: document._id,
-            owner: req.user.id,
             type: "Document",
             $or: [
                 { collaborationState: "" },
