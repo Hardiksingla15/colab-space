@@ -17,7 +17,7 @@ const {
     ydocFromHtml,
 } = require("./collaborationState");
 
-const COLLAB_PORT = process.env.COLLAB_PORT || 1234;
+const COLLAB_PORT = process.env.PORT || process.env.COLLAB_PORT || 1234;
 
 function safeMessage(error) {
     const message = error && error.message ? error.message : "Unknown error";
@@ -114,8 +114,8 @@ async function startCollaborationServer() {
                 try {
                     const rendered = htmlFromYdoc(ydoc);
                     const stored = record.content || "";
-                    const storedHasText = visibleText(stored).length > 0
-                        && !stored.startsWith("data:image");
+                    const storedHasText = visibleText(stored).length > 0 &&
+                        !stored.startsWith("data:image");
 
                     // Recover documents whose Yjs state was seeded blank
                     // while the HTML copy still has the user's text.
